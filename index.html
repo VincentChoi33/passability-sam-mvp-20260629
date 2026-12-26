@@ -12,6 +12,7 @@
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous"
   />
   <style>
     :root {
@@ -1015,10 +1016,11 @@
               <span id="samInferenceStatus" class="google-route-status">서버 대기</span>
             </div>
             <div class="google-route-actions">
+              <button id="samApiBtn" type="button">서버 설정</button>
               <button id="samInferenceBtn" type="button">현재 5km 영역 재추론</button>
             </div>
           </div>
-          <p class="note">SAM3.1 영상분할은 S/D 중앙점 기준 5km 영역별로 새로 계산되어야 합니다. 현재 5km bbox와 10m grid 조건을 develop 서버에 보내고, 돌아온 segmentation grid를 네이버 경로 위에 덮어 위험도를 평가합니다.</p>
+          <p class="note">SAM3.1 영상분할은 S/D 중앙점 기준 5km 영역별로 새로 계산되어야 합니다. 직접 설정한 서버에만 선택 영역을 전송합니다. 서버가 없으면 일치하는 샘플 또는 합성 예시를 사용합니다.</p>
         </div>
       </section>
 
@@ -1302,6 +1304,7 @@
 
   <script
     src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"
   ></script>
   <script>
     const DEFAULT_CENTER = { lat: 37.7338, lng: 127.4232 };
@@ -1566,16 +1569,24 @@
     const GOOGLE_KEY_STORAGE = "neotactic_google_maps_key";
     const NAVER_PROXY_STORAGE = "neotactic_naver_directions_proxy";
     const SAM_API_STORAGE = "neotactic_sam_roi_api";
-    const DEFAULT_SAM_INFERENCE_URL = "https://arg-founder-production-attended.trycloudflare.com/sam/roi";
-    const DEFAULT_NAVER_DIRECTIONS_PROXY = "https://arg-founder-production-attended.trycloudflare.com/naver/directions";
-    const DEFAULT_DEVELOP_ROUTE_PLAN_URL = "https://arg-founder-production-attended.trycloudflare.com/route/plan";
+    // Ignore automatically stored development tunnel URLs from previous builds.
+    function parseEndpoint(input) {
+      const value = (input || "").trim();
+      if (!value) return "";
+      try {
+        const url = new URL(value);
+        if (url.hostname === "arg-founder-production-attended.trycloudflare.com") return "";
+        return ["http:", "https:"].includes(url.protocol) ? value : "";
+      } catch {
+        return "";
+      }
+    }
     let googleLoadPromise = null;
 
-    function installGoogleKeyFromUrl() {
+    function loadSavedGoogleKey() {
+      // Strip legacy key parameters without importing them into this browser.
       const params = new URLSearchParams(window.location.search);
-      const suppliedKey = params.get("googleKey") || params.get("gmapsKey");
-      if (suppliedKey && suppliedKey.trim()) {
-        localStorage.setItem(GOOGLE_KEY_STORAGE, suppliedKey.trim());
+      if (params.has("googleKey") || params.has("gmapsKey")) {
         params.delete("googleKey");
         params.delete("gmapsKey");
         const nextQuery = params.toString();
@@ -1586,39 +1597,10 @@
       updateGoogleRouteStatus();
     }
 
-    function installNaverProxyFromUrl() {
-      const params = new URLSearchParams(window.location.search);
-      const suppliedProxy = params.get("naverProxy");
-      if (suppliedProxy && suppliedProxy.trim()) {
-        localStorage.setItem(NAVER_PROXY_STORAGE, suppliedProxy.trim());
-        params.delete("naverProxy");
-        const nextQuery = params.toString();
-        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`;
-        window.history.replaceState({}, "", nextUrl);
-      }
-      const storedProxy = localStorage.getItem(NAVER_PROXY_STORAGE);
-      state.naverProxyUrl = storedProxy && storedProxy.trim() ? storedProxy.trim() : DEFAULT_NAVER_DIRECTIONS_PROXY;
+    function loadSavedEndpoints() {
+      state.naverProxyUrl = parseEndpoint(localStorage.getItem(NAVER_PROXY_STORAGE));
+      state.samApiUrl = parseEndpoint(localStorage.getItem(SAM_API_STORAGE));
       updateNaverRouteStatus();
-    }
-
-    function installSamApiFromUrl() {
-      const params = new URLSearchParams(window.location.search);
-      const suppliedApi = params.get("samServer") || params.get("samServerUrl") || params.get("samApi") || params.get("samApiUrl");
-      if (suppliedApi && suppliedApi.trim()) {
-        localStorage.setItem(SAM_API_STORAGE, suppliedApi.trim());
-        params.delete("samServer");
-        params.delete("samServerUrl");
-        params.delete("samApi");
-        params.delete("samApiUrl");
-        const nextQuery = params.toString();
-        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`;
-        window.history.replaceState({}, "", nextUrl);
-      }
-      const storedApi = localStorage.getItem(SAM_API_STORAGE);
-      state.samApiUrl = suppliedApi && suppliedApi.trim()
-        ? suppliedApi.trim()
-        : DEFAULT_SAM_INFERENCE_URL;
-      if (storedApi && !suppliedApi) localStorage.setItem(SAM_API_STORAGE, DEFAULT_SAM_INFERENCE_URL);
       updateSamInferenceStatus();
     }
 
@@ -1647,8 +1629,8 @@
       if (message) state.naverRouteStatus = message;
       const labels = {
         idle: state.naverProxyUrl ? "서버 연결 대기" : "서버 대기",
-        routing: "develop 계산 중",
-        scored: "develop 계산 완료",
+        routing: "서버 계산 중",
+        scored: "서버 계산 완료",
         empty: "도로후보 없음",
         error: "서버 실패",
         stale: "후보 갱신 필요"
@@ -1664,7 +1646,7 @@
     function updateSamInferenceStatus(message) {
       if (message) state.samInferenceStatus = message;
       const labels = {
-        idle: state.samApiUrl ? "develop 대기" : "서버 대기",
+        idle: state.samApiUrl ? "연결 대기" : "서버 대기",
         queued: "요청 전송",
         running: "SAM3.1 추론 중",
         polling: "결과 대기",
@@ -1791,49 +1773,37 @@
       return state.googleApiKey;
     }
 
+    function promptEndpoint(label, current, key) {
+      const input = window.prompt(label + " 주소를 입력하세요. 비우면 연결이 해제됩니다.", current);
+      if (input === null) return current;
+      const url = parseEndpoint(input);
+      if (input.trim() && !url) {
+        window.alert("직접 관리하는 HTTP 또는 HTTPS 서버 주소를 입력하세요.");
+        return current;
+      }
+      localStorage.setItem(key, url);
+      return url;
+    }
+
     function promptForNaverProxy() {
-      const proxyUrl = window.prompt("Naver Directions 서버 URL을 입력하세요. secret은 프론트에 저장하지 않습니다.", state.naverProxyUrl || DEFAULT_NAVER_DIRECTIONS_PROXY);
-      if (!proxyUrl || !proxyUrl.trim()) return "";
-      state.naverProxyUrl = proxyUrl.trim();
-      localStorage.setItem(NAVER_PROXY_STORAGE, state.naverProxyUrl);
+      state.naverProxyUrl = promptEndpoint("Naver Directions 서버", state.naverProxyUrl, NAVER_PROXY_STORAGE);
       updateNaverRouteStatus("idle");
       return state.naverProxyUrl;
     }
 
     function promptForSamApi() {
-      const apiUrl = window.prompt("SAM3.1 추론 서버 주소를 입력하세요. 기본값은 develop 서버입니다.", state.samApiUrl || DEFAULT_SAM_INFERENCE_URL);
-      if (!apiUrl || !apiUrl.trim()) return "";
-      state.samApiUrl = apiUrl.trim();
-      localStorage.setItem(SAM_API_STORAGE, state.samApiUrl);
+      state.samApiUrl = promptEndpoint("SAM3.1 서버", state.samApiUrl, SAM_API_STORAGE);
       updateSamInferenceStatus("idle");
       return state.samApiUrl;
     }
 
-    function ensureNaverProxyUrl() {
-      if (state.naverProxyUrl) return state.naverProxyUrl;
-      state.naverProxyUrl = DEFAULT_NAVER_DIRECTIONS_PROXY;
-      updateNaverRouteStatus("idle");
-      return state.naverProxyUrl;
-    }
-
     function developRoutePlanUrl() {
-      const base = ensureNaverProxyUrl() || DEFAULT_NAVER_DIRECTIONS_PROXY;
-      try {
-        const url = new URL(base, window.location.href);
-        if (url.pathname.endsWith("/naver/directions")) {
-          url.pathname = url.pathname.replace(/\/naver\/directions$/, "/route/plan");
-          url.search = "";
-          return url.toString();
-        }
-      } catch {
-        return DEFAULT_DEVELOP_ROUTE_PLAN_URL;
-      }
-      return DEFAULT_DEVELOP_ROUTE_PLAN_URL;
-    }
-
-    function ensureSamApiUrl() {
-      if (state.samApiUrl) return state.samApiUrl;
-      return promptForSamApi();
+      if (!state.naverProxyUrl) return "";
+      const url = new URL(state.naverProxyUrl);
+      if (!url.pathname.endsWith("/naver/directions")) return "";
+      url.pathname = url.pathname.replace(/\/naver\/directions$/, "/route/plan");
+      url.search = "";
+      return url.toString();
     }
 
     function ensureGoogleApiKey() {
@@ -2070,6 +2040,7 @@
     async function computeDevelopRoutePlanViaServer() {
       if (!hasEndpoints()) throw new Error("missing_endpoints");
       const routePlanUrl = developRoutePlanUrl();
+      if (!routePlanUrl) throw new Error("missing_route_plan_url");
       const start = `${state.startLatLng.lng},${state.startLatLng.lat}`;
       const goal = `${state.endLatLng.lng},${state.endLatLng.lat}`;
       const url = appendRouteProxyParams(routePlanUrl, {
@@ -2091,7 +2062,7 @@
 
     async function computeNaverRoutesViaProxy() {
       if (!hasEndpoints()) throw new Error("missing_endpoints");
-      const proxyUrl = ensureNaverProxyUrl();
+      const proxyUrl = state.naverProxyUrl;
       if (!proxyUrl) throw new Error("missing_naver_proxy_url");
       const start = `${state.startLatLng.lng},${state.startLatLng.lat}`;
       const goal = `${state.endLatLng.lng},${state.endLatLng.lat}`;
@@ -2128,7 +2099,11 @@
           el.dataStatus.textContent = "출발지와 도착지를 먼저 지도에서 지정하세요";
           return;
         }
-        if (!ensureNaverProxyUrl()) return;
+        if (!state.naverProxyUrl) {
+          updateNaverRouteStatus("서버 미설정");
+          el.dataStatus.textContent = "Naver 서버 주소를 먼저 설정하세요";
+          return;
+        }
         updateNaverRouteStatus("routing");
         let rawRoutes = [];
         try {
@@ -3211,9 +3186,8 @@
         return true;
       }
       if (!state.samApiUrl) {
-        state.samApiUrl = DEFAULT_SAM_INFERENCE_URL;
-        localStorage.setItem(SAM_API_STORAGE, state.samApiUrl);
-        updateSamInferenceStatus("idle");
+        updateSamInferenceStatus("missing");
+        return false;
       }
       if (state.samInferenceBusy) {
         state.pendingSamInference = true;
@@ -3226,12 +3200,12 @@
       state.pendingSamInference = false;
       state.samInferenceEndpointKey = requestRoiKey;
       updateSamInferenceStatus("queued");
-      setMapBusy(true, "최적경로 파악중", "develop 서버에서 위성 ROI export + SAM3.1 산악지·수계·건물·도로 판독을 시작합니다.");
+      setMapBusy(true, "최적경로 파악중", "설정한 서버에서 위성 ROI export + SAM3.1 산악지·수계·건물·도로 판독을 시작합니다.");
       await nextFrame();
       try {
         updateSamInferenceStatus("running");
         if (el.routeBusyDetail) {
-          el.routeBusyDetail.textContent = "develop 서버 SAM3.1 추론 작업 생성 중";
+          el.routeBusyDetail.textContent = "설정한 서버에 SAM3.1 추론 작업 요청 중";
         }
         const payload = currentSamRequestPayload();
         const { data, responseUrl } = await fetchSamJson(state.samApiUrl, {
@@ -6133,9 +6107,8 @@
     }
 
     async function boot() {
-      installGoogleKeyFromUrl();
-      installNaverProxyFromUrl();
-      installSamApiFromUrl();
+      loadSavedGoogleKey();
+      loadSavedEndpoints();
       setAoiSizeKm(state.aoiSizeKm);
       setRoiPlan([], "direct");
       setRouteInputValues();
